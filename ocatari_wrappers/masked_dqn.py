@@ -229,6 +229,9 @@ class PixelMaskPlanesWrapper(MaskedBaseWrapper):
 class ImperfectDetectionWrapper(gym.ObservationWrapper):
     """
     A wrapper to simulate an imperfect object detector.
+
+    Note: every detection is a new object without a previous position, so all velocities (dx, dy) are zero behind this
+    wrapper. Use TrackedImperfectDetectionWrapper when the velocities are needed.
     """
     class MislabeledGameObject(GameObject):
         """
@@ -275,6 +278,51 @@ class ImperfectDetectionWrapper(gym.ObservationWrapper):
                 o = ImperfectDetectionWrapper.MislabeledGameObject(c, xywh)
 
                 self.objects.append(o)
+        return observation
+
+
+class TrackedImperfectDetectionWrapper(ImperfectDetectionWrapper):
+    """
+    ImperfectDetectionWrapper that keeps velocities.
+
+    ImperfectDetectionWrapper creates a new object for every detection without a previous position, so dx and dy are
+    always zero behind it. Here, every detection remembers the noisy position of the same object in the previous
+    frame, like a tracker would: the velocity is the difference of two consecutive noisy detections. An object that
+    was not detected in the previous frame gets zero velocity. The mislabeled category does not affect the tracking.
+    The order of the random draws per object is the same as in ImperfectDetectionWrapper.
+    """
+
+    def __init__(self, env, mislabeling_probability=0.1, failed_detection_probability=0.1, noise_std=1.0):
+        super().__init__(env, mislabeling_probability=mislabeling_probability,
+                         failed_detection_probability=failed_detection_probability, noise_std=noise_std)
+        self._last_xy = {}
+
+    def reset(self, **kwargs):
+        self._last_xy = {}
+        return super().reset(**kwargs)
+
+    def observation(self, observation):
+        self.objects = []
+        last_xy = {}
+        for o in self.env.objects:  # noqa: OCAtari in the stack
+            if o is None or o.category == "NoObject":
+                continue
+            if self.np_random.random() <= self.failed_detection_probability:  # failed detection
+                continue
+            # noisy detection
+            xywh = o.xywh + self.np_random.normal(scale=self.noise_std, size=4).astype(int)
+            xywh = np.maximum([-xywh[2] + 1, -xywh[3] + 1, 1, 1], xywh)
+            # mislabelled object
+            if self.np_random.random() <= self.mislabeling_probability:
+                c = self.np_random.choice(self.categories)
+            else:
+                c = o.category
+            detection = ImperfectDetectionWrapper.MislabeledGameObject(c, xywh)
+            # OCAtari keeps the same instance for an object across frames, so its id identifies the track
+            detection.prev_xy = self._last_xy.get(id(o), detection.xy)
+            last_xy[id(o)] = detection.xy
+            self.objects.append(detection)
+        self._last_xy = last_xy
         return observation
 
 
